@@ -1,14 +1,14 @@
-from uuid import UUID
 from datetime import datetime
-from fastapi import APIRouter, Header, Response, status, Query
+from uuid import UUID
+
+from fastapi import APIRouter, Header, Query, Response, status
 
 from app.dependencies import (
-    CurrentUser,
     BookingServiceDep,
+    CurrentUser,
 )
-from app.schemas import BookingCreate, BookingResponse, BookingListResponse
 from app.exceptions import InvalidBookingQueryError
-
+from app.schemas.booking import BookingCreate, BookingListResponse, BookingResponse
 
 router = APIRouter(
     prefix="/api/v1/bookings",

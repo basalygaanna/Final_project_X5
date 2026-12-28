@@ -60,3 +60,11 @@ class InvalidCredentialsError(BookingError):
 
 class InvalidBookingQueryError(BookingError):
     """Некорректные параметры запроса списка бронирований."""
+
+
+class EquipmentNotFoundError(BookingError):
+    """Оборудование не найдено"""
+
+
+class EquipmentConflictError(BookingError):
+    """Нельзя удалить оборудование, которое назначено переговорной"""

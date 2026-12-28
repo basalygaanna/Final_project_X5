@@ -1,16 +1,20 @@
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, status, Request
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
-from app.models import User
-from app.repository import UserRepository
 from app.core.security import decode_access_token
-from app.service import ResourceService, CalendarService, BookingService, \
-    AuthService
+from app.database import get_db
+from app.models.user import User
+from app.repositories.equipment import EquipmentRepository
+from app.repositories.user import UserRepository
+from app.services.authentication import AuthService
+from app.services.booking import BookingService
+from app.services.calendar import CalendarService
+from app.services.equipment import EquipmentService
+from app.services.resource import ResourceService
 
 
 async def get_current_user(
@@ -26,8 +30,8 @@ async def get_current_user(
     try:
         payload = decode_access_token(token)
         user_id = int(payload["sub"])
-    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
-        raise credentials_exception
+    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
+        raise credentials_exception from exc
 
     user_repository = UserRepository(session)
     user = await user_repository.get_by_id(user_id)
@@ -38,7 +42,7 @@ async def get_current_user(
     return user
 
 
-bearer_scheme = HTTPBearer()
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_authenticated_user(
@@ -48,6 +52,13 @@ async def get_authenticated_user(
         ],
         session: Annotated[AsyncSession, Depends(get_db)],
 ) -> User:
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     return await get_current_user(credentials.credentials, session)
 
 
@@ -112,4 +123,17 @@ async def get_auth_service(
 AuthServiceDep = Annotated[
     AuthService,
     Depends(get_auth_service),
+]
+
+
+def get_equipment_service(
+    session: SessionDep,
+) -> EquipmentService:
+    repository = EquipmentRepository(session)
+    return EquipmentService(session, repository)
+
+
+EquipmentServiceDep = Annotated[
+    EquipmentService,
+    Depends(get_equipment_service),
 ]

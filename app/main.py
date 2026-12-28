@@ -1,37 +1,43 @@
-from contextlib import asynccontextmanager
-from uuid import uuid4
-import httpx
-import logging
 import asyncio
-from datetime import datetime, timezone, timedelta
-from app.exceptions import (
-    BookingError,
-    ResourceNotFoundError,
-    InactiveResourceError,
-    InvalidBookingTimeError,
-    NonWorkingDayError,
-    BookingLimitExceededError,
-    BookingConflictError,
-    IdempotencyKeyConflictError,
-    BookingNotFoundError,
-    BookingPermissionError,
-    InvalidCredentialsError,
-    InvalidBookingQueryError,
-)
+import logging
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.database import engine, SessionFactory
-from app.routers.authentication import router as auth_router
-from app.routers.users import router as users_router
-from app.routers.resources import router as resources_router
-from app.routers.bookings import router as bookings_router
 from app.config import settings
-from app.service import CalendarService, TimeSlotGenerator, SlotCleanupService, \
-    PendingBookingCleanupService
+from app.database import SessionFactory, engine
+from app.exceptions import (
+    BookingConflictError,
+    BookingError,
+    BookingLimitExceededError,
+    BookingNotFoundError,
+    BookingPermissionError,
+    EquipmentConflictError,
+    EquipmentNotFoundError,
+    IdempotencyKeyConflictError,
+    InactiveResourceError,
+    InvalidBookingQueryError,
+    InvalidBookingTimeError,
+    InvalidCredentialsError,
+    NonWorkingDayError,
+    ResourceNotFoundError,
+)
+from app.routers.authentication import router as auth_router
+from app.routers.bookings import router as bookings_router
+from app.routers.equipment import router as equipment_router
+from app.routers.resources import router as resources_router
+from app.routers.users import router as users_router
+from app.services.booking import PendingBookingCleanupService
+from app.services.calendar import CalendarService
+from app.services.timeslot import SlotCleanupService, TimeSlotGenerator
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -102,7 +108,7 @@ async def lifespan(app: FastAPI):
 
 
 def seconds_until_next_run(hour: int, minute: int) -> float:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     next_run = now.replace(
         hour=hour,
@@ -133,7 +139,7 @@ async def run_slot_cleanup():
         cleanup_service = SlotCleanupService(session)
         deleted_count = await cleanup_service.cleanup_expired_slots()
 
-        logging.info(
+        logger.info(
             "Удалено устаревших слотов: %s",
             deleted_count,
         )
@@ -144,7 +150,7 @@ async def run_pending_booking_cleanup():
         cleanup_service = PendingBookingCleanupService(session)
         cancelled_count = await cleanup_service.cleanup_expired_bookings()
 
-        logging.info(
+        logger.info(
             "Отменено просроченных бронирований: %s",
             cancelled_count,
         )
@@ -160,7 +166,7 @@ async def run_daily_task(
         try:
             await task()
         except Exception:
-            logging.exception("Ошибка при выполнении фоновой задачи")
+            logger.exception("Ошибка при выполнении фоновой задачи")
 
     while True:
         seconds = seconds_until_next_run(hour, minute)
@@ -169,7 +175,7 @@ async def run_daily_task(
         try:
             await task()
         except Exception:
-            logging.exception("Ошибка при выполнении фоновой задачи")
+            logger.exception("Ошибка при выполнении фоновой задачи")
 
 
 async def run_periodic_task(task, interval_seconds: int):
@@ -177,7 +183,7 @@ async def run_periodic_task(task, interval_seconds: int):
         try:
             await task()
         except Exception:
-            logging.exception("Ошибка выполнения периодической задачи")
+            logger.exception("Ошибка выполнения периодической задачи")
 
         await asyncio.sleep(interval_seconds)
 
@@ -298,6 +304,8 @@ async def booking_exception_handler(
         BookingPermissionError: (403, "FORBIDDEN"),
         InvalidCredentialsError: (401, "INVALID_CREDENTIALS"),
         InvalidBookingQueryError: (400, "VALIDATION_ERROR"),
+        EquipmentNotFoundError: (404, "NOT_FOUND"),
+        EquipmentConflictError: (409, "EQUIPMENT_IN_USE"),
     }
 
     status_code, error_code = error_mapping.get(
@@ -317,13 +325,14 @@ async def booking_exception_handler(
         },
     )
 
+
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(resources_router)
 app.include_router(bookings_router)
+app.include_router(equipment_router)
 
 
-@app.get("/health", tags=["system"])
 @app.get("/api/v1/health", tags=["system"])
 async def health_check():
     return {"status": "ok"}

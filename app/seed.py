@@ -2,9 +2,8 @@ import asyncio
 
 from app.core.security import hash_password
 from app.database import SessionFactory, engine
-from app.models import User
-from app.repository import UserRepository
-
+from app.models.user import User
+from app.repositories.user import UserRepository
 
 INITIAL_USERS = [
     {
@@ -29,25 +28,35 @@ async def create_initial_users():
     async with SessionFactory() as session:
         repository = UserRepository(session)
 
-        for user_data in INITIAL_USERS:
-            existing_user = await repository.get_by_username(
-                user_data["username"]
-            )
+        try:
+            for user_data in INITIAL_USERS:
+                existing_user = await repository.get_by_username(
+                    user_data["username"]
+                )
 
-            if existing_user is not None:
-                print(f"Пользователь {user_data['username']} уже существует")
-                continue
+                if existing_user is not None:
+                    print(
+                        f"Пользователь {user_data['username']} уже существует"
+                    )
+                    continue
 
-            user = User(
-                username=user_data["username"],
-                password_hash=hash_password(user_data["password"]),
-                role=user_data["role"],
-            )
+                user = User(
+                    username=user_data["username"],
+                    password_hash=hash_password(user_data["password"]),
+                    role=user_data["role"],
+                )
 
-            await repository.create(user)
-            print(f"Создан пользователь {user_data['username']}")
+                await repository.create(user)
 
-        await session.commit()
+                print(
+                    f"Создан пользователь {user_data['username']}"
+                )
+
+            await session.commit()
+
+        except Exception:
+            await session.rollback()
+            raise
 
 
 async def main():

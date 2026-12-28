@@ -1,6 +1,7 @@
 from fastapi import APIRouter
-from app.schemas import TokenRequest, TokenResponse
+
 from app.dependencies import AuthServiceDep
+from app.schemas.token import TokenRequest, TokenResponse
 
 router = APIRouter(
     prefix="/api/v1/auth",

@@ -21,7 +21,6 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
-
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -229,67 +228,143 @@ def assert_error_shape(body: dict[str, Any], expected_code: str | None = None) -
 
 @pytest_asyncio.fixture(autouse=True)
 async def cleanup_test_data():
-    """
-    Удаляет данные, созданные acceptance-тестом.
-    Сохраняет пользователей и исходные переговорки.
-    """
+    """Удаляет созданные тестом данные и восстанавливает связи оборудования."""
+
     engine = create_async_engine(
         settings.DATABASE_URL,
         pool_pre_ping=True,
     )
 
-    # Запоминаем переговорки, существовавшие до теста.
-    async with engine.connect() as conn:
-        result = await conn.execute(
-            text("SELECT id FROM resources")
-        )
-        initial_resource_ids = set(result.scalars().all())
-
-    yield
+    async def get_ids(conn, table: str) -> set[int]:
+        result = await conn.execute(text(f"SELECT id FROM {table}"))
+        return set(result.scalars().all())
 
     try:
-        async with engine.begin() as conn:
-            # Удаляем занятые слоты, связанные с бронированиями.
-            await conn.execute(
+        # Сохраняем исходное состояние базы перед тестом.
+        async with engine.connect() as conn:
+            initial_resource_ids = await get_ids(conn, "resources")
+            initial_equipment_ids = await get_ids(conn, "equipment")
+            initial_booking_ids = await get_ids(conn, "bookings")
+            initial_idempotency_ids = await get_ids(
+                conn, "idempotency_records"
+            )
+
+            result = await conn.execute(
                 text("""
-                    DELETE FROM time_slots
-                    WHERE booking_id IS NOT NULL
+                    SELECT resource_id, equipment_id
+                    FROM resource_equipment
                 """)
             )
+            initial_equipment_links = set(result.all())
 
-            # Удаляем бронирования и ключи идемпотентности.
-            await conn.execute(text("DELETE FROM bookings"))
-            await conn.execute(
-                text("DELETE FROM idempotency_records")
-            )
-
-            # Находим переговорки, созданные тестом.
-            result = await conn.execute(
-                text("SELECT id FROM resources")
-            )
-            current_resource_ids = set(result.scalars().all())
-
-            new_resource_ids = (
-                current_resource_ids - initial_resource_ids
-            )
-
-            # Удаляем слоты и новые переговорки.
-            for resource_id in new_resource_ids:
-                await conn.execute(
-                    text("""
-                        DELETE FROM time_slots
-                        WHERE resource_id = :resource_id
-                    """),
-                    {"resource_id": resource_id},
-                )
-
-                await conn.execute(
-                    text("""
-                        DELETE FROM resources
-                        WHERE id = :resource_id
-                    """),
-                    {"resource_id": resource_id},
-                )
+        yield
 
     finally:
-        await engine.dispose()
+        try:
+            async with engine.begin() as conn:
+                # Определяем записи, появившиеся во время теста.
+                current_resource_ids = await get_ids(conn, "resources")
+                current_equipment_ids = await get_ids(conn, "equipment")
+                current_booking_ids = await get_ids(conn, "bookings")
+                current_idempotency_ids = await get_ids(
+                    conn, "idempotency_records"
+                )
+
+                new_resource_ids = (
+                    current_resource_ids - initial_resource_ids
+                )
+                new_equipment_ids = (
+                    current_equipment_ids - initial_equipment_ids
+                )
+                new_booking_ids = (
+                    current_booking_ids - initial_booking_ids
+                )
+                new_idempotency_ids = (
+                    current_idempotency_ids - initial_idempotency_ids
+                )
+
+                # Удаляем слоты новых переговорок и новых бронирований.
+                for resource_id in new_resource_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM time_slots
+                            WHERE resource_id = :resource_id
+                        """),
+                        {"resource_id": resource_id},
+                    )
+
+                for booking_id in new_booking_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM time_slots
+                            WHERE booking_id = :booking_id
+                        """),
+                        {"booking_id": booking_id},
+                    )
+
+                # Удаляем только созданные тестом бронирования.
+                for booking_id in new_booking_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM bookings
+                            WHERE id = :booking_id
+                        """),
+                        {"booking_id": booking_id},
+                    )
+
+                # Удаляем только созданные тестом ключи идемпотентности.
+                for record_id in new_idempotency_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM idempotency_records
+                            WHERE id = :record_id
+                        """),
+                        {"record_id": record_id},
+                    )
+
+                # Восстанавливаем связи оборудования у исходных переговорок.
+                for resource_id in initial_resource_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM resource_equipment
+                            WHERE resource_id = :resource_id
+                        """),
+                        {"resource_id": resource_id},
+                    )
+
+                for resource_id, equipment_id in initial_equipment_links:
+                    await conn.execute(
+                        text("""
+                            INSERT INTO resource_equipment
+                                (resource_id, equipment_id)
+                            VALUES (:resource_id, :equipment_id)
+                            ON CONFLICT DO NOTHING
+                        """),
+                        {
+                            "resource_id": resource_id,
+                            "equipment_id": equipment_id,
+                        },
+                    )
+
+                # Удаляем созданные тестом переговорки.
+                for resource_id in new_resource_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM resources
+                            WHERE id = :resource_id
+                        """),
+                        {"resource_id": resource_id},
+                    )
+
+                # Удаляем созданное тестом оборудование.
+                for equipment_id in new_equipment_ids:
+                    await conn.execute(
+                        text("""
+                            DELETE FROM equipment
+                            WHERE id = :equipment_id
+                        """),
+                        {"equipment_id": equipment_id},
+                    )
+
+        finally:
+            await engine.dispose()

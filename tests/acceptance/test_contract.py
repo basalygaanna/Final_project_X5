@@ -7,8 +7,6 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
-
 import pytest
 
 from tests.conftest import assert_error_shape, idem, slot

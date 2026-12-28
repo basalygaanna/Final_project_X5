@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
@@ -254,3 +254,87 @@ async def test_availability_excludes_booked_interval(alice, resource):
 async def test_availability_requires_date(alice, resource):
     response = await alice.get(f"/resources/{resource['id']}/availability")
     assert response.status_code == 422
+
+
+async def test_booking_crossing_into_non_working_day_is_rejected(alice, resource):
+    """Бронь начинается в пятницу, но заканчивается в субботу."""
+    day = date.today() + timedelta(days=1)
+
+    while day.weekday() != 4:
+        day += timedelta(days=1)
+
+    start = datetime.combine(
+        day,
+        time(23, 0),
+        tzinfo=UTC,
+    )
+    end = start + timedelta(hours=5)
+
+    response = await alice.post(
+        "/bookings",
+        json={
+            "resource_id": resource["id"],
+            "starts_at": start.isoformat(),
+            "ends_at": end.isoformat(),
+        },
+        headers=idem(),
+    )
+
+    assert response.status_code == 422
+    assert_error_shape(response.json(), "NON_WORKING_DAY")
+
+
+async def test_booking_beyond_generated_slots_horizon_is_rejected(alice, resource):
+    """Нельзя забронировать слот, который ещё не сгенерирован."""
+    day = datetime.now(UTC).date() + timedelta(days=30)
+
+    # Выбираем рабочий день календаря.
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+
+    response = await alice.post(
+        "/bookings",
+        json=slot(resource["id"], day=day),
+        headers=idem(),
+    )
+
+    assert response.status_code == 409
+    assert_error_shape(response.json(), "SLOT_TAKEN")
+
+
+async def test_availability_requires_authentication(anon, resource):
+    day = next_working_day()
+
+    response = await anon.get(
+        f"/resources/{resource['id']}/availability",
+        params={"date": day.isoformat()},
+    )
+
+    assert response.status_code == 401
+
+
+async def test_availability_response_matches_contract(alice, resource):
+    day = next_working_day()
+
+    response = await alice.get(
+        f"/resources/{resource['id']}/availability",
+        params={"date": day.isoformat()},
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["resource_id"] == resource["id"]
+    assert data["date"] == day.isoformat()
+    assert isinstance(data["slots"], list)
+
+    if data["slots"]:
+        slot = data["slots"][0]
+
+        assert set(slot) == {"starts_at", "ends_at"}
+
+        starts_at = datetime.fromisoformat(slot["starts_at"])
+        ends_at = datetime.fromisoformat(slot["ends_at"])
+
+        assert ends_at - starts_at == timedelta(minutes=15)

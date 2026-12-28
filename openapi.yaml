@@ -27,6 +27,8 @@ tags:
     description: Брони
   - name: system
     description: Служебные операции
+  - name: equipment
+    description: Оборудование переговорок
 
 paths:
 
@@ -69,6 +71,21 @@ paths:
             type: [boolean, "null"]
             default: null
           description: Фильтр по признаку активности. Без параметра возвращаются все.
+        - name: equipment_ids
+          in: query
+          required: false
+          description: |
+            Список идентификаторов оборудования.
+            Возвращаются переговорки, содержащие всё перечисленное оборудование.
+          schema:
+            type: array
+            items:
+              type: integer
+              format: int64
+              minimum: 1
+          style: form
+          explode: true
+          example: [ 1, 2 ]
       responses:
         "200":
           description: Страница списка переговорок
@@ -348,6 +365,118 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
 
+  /equipment:
+    post:
+      tags: [ equipment ]
+      operationId: createEquipment
+      summary: Создать элемент оборудования
+      description: Доступно только пользователю с ролью admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EquipmentCreateRequest"
+            example:
+              name: Проектор
+              description: Проектор для презентаций
+      responses:
+        "201":
+          description: Оборудование создано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Equipment"
+              example:
+                id: 1
+                name: Проектор
+                description: Проектор для презентаций
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+    get:
+      tags: [ equipment ]
+      operationId: listEquipment
+      summary: Получить список оборудования
+      description: Доступно только пользователю с ролью admin.
+      responses:
+        "200":
+          description: Список оборудования
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Equipment"
+              example:
+                - id: 1
+                  name: Проектор
+                  description: Проектор для презентаций
+                - id: 2
+                  name: Веб-камера
+                  description: Камера для видеоконференций
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /equipment/{equipment_id}:
+    parameters:
+      - $ref: "#/components/parameters/EquipmentId"
+    delete:
+      tags: [ equipment ]
+      operationId: deleteEquipment
+      summary: Удалить элемент оборудования
+      description: |
+        Доступно только пользователю с ролью admin.
+        Нельзя удалить оборудование, которое назначено хотя бы одной переговорной.
+      responses:
+        "204":
+          description: Оборудование удалено
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/EquipmentConflict"
+
+  /resources/{resource_id}/equipment:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    put:
+      tags: [ equipment ]
+      operationId: updateResourceEquipment
+      summary: Изменить оборудование переговорной
+      description: |
+        Доступно только пользователю с ролью admin.
+        Полностью заменяет список оборудования переговорной.
+        Передача пустого списка удаляет всё назначенное оборудование.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceEquipmentUpdateRequest"
+            example:
+              equipment_ids: [ 1, 2 ]
+      responses:
+        "204":
+          description: Список оборудования обновлён
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
 components:
 
   securitySchemes:
@@ -381,6 +510,15 @@ components:
 
     ResourceId:
       name: resource_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+
+    EquipmentId:
+      name: equipment_id
       in: path
       required: true
       schema:
@@ -452,7 +590,7 @@ components:
 
     Resource:
       type: object
-      required: [id, name, capacity, is_active, created_at]
+      required: [id, name, capacity, is_active, created_at, equipment]
       properties:
         id:
           type: integer
@@ -466,6 +604,11 @@ components:
         created_at:
           type: string
           format: date-time
+        equipment:
+          type: array
+          description: Список оборудования, установленного в переговорной.
+          items:
+            $ref: "#/components/schemas/Equipment"
 
     ResourceList:
       type: object
@@ -648,6 +791,48 @@ components:
             request_id:
               type: string
 
+    EquipmentCreateRequest:
+      type: object
+      required: [ name ]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Проектор
+        description:
+          type: [ string, "null" ]
+          maxLength: 500
+          example: Проектор для презентаций
+
+    Equipment:
+      type: object
+      required: [ id, name, description ]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: [ string, "null" ]
+      examples:
+        - id: 1
+          name: Проектор
+          description: Проектор для презентаций
+
+    ResourceEquipmentUpdateRequest:
+      type: object
+      required: [ equipment_ids ]
+      properties:
+        equipment_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+            minimum: 1
+          example: [ 1, 2 ]
+
   responses:
 
     BadRequest:
@@ -709,6 +894,19 @@ components:
               message: "Это время уже занято"
               details: []
               request_id: "req_7d2e91aa"
+
+    EquipmentConflict:
+      description: Оборудование используется одной или несколькими переговорными
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: EQUIPMENT_IN_USE
+              message: "Нельзя удалить оборудование, назначенное переговорной"
+              details: [ ]
+              request_id: "req_a91bc044"
 
     ValidationFailed:
       description: |

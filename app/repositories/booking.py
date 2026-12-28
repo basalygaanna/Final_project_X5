@@ -1,63 +1,11 @@
-from sqlalchemy import select, func, delete
-from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timedelta
-from app.models import User, Resource, Booking, IdempotencyRecord, TimeSlot
-from sqlalchemy.dialects.postgresql import insert
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.exceptions import InvalidBookingQueryError
-
-
-class UserRepository:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def create(self, user: User) -> None:
-        self.session.add(user)
-        await self.session.flush()
-
-    async def get_by_username(self, username: str) -> User | None:
-        result = await self.session.scalars(
-            select(User).where(User.username == username)
-        )
-        return result.one_or_none()
-
-    async def get_by_id(self, user_id: int) -> User | None:
-        return await self.session.get(User, user_id)
-
-
-class ResourceRepository:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def create(self, resource: Resource) -> Resource:
-        self.session.add(resource)
-        await self.session.flush()
-        return resource
-
-    async def get_by_id(self, resource_id: int) -> Resource | None:
-        return await self.session.get(Resource, resource_id)
-
-    async def get_all(
-            self,
-            limit: int,
-            offset: int,
-            is_active: bool | None = None,
-    ) -> tuple[list[Resource], int]:
-        query = select(Resource)
-
-        if is_active is not None:
-            query = query.where(Resource.is_active == is_active)
-
-        count_query = select(func.count()).select_from(query.subquery())
-        total = await self.session.scalar(count_query)
-
-        result = await self.session.scalars(
-            query
-            .order_by(Resource.id)
-            .limit(limit)
-            .offset(offset)
-        )
-
-        return list(result.all()), total or 0
+from app.models.booking import Booking
+from app.models.idempotency import IdempotencyRecord
 
 
 class BookingRepository:
@@ -212,89 +160,3 @@ class BookingRepository:
         )
 
         return await self.session.scalar(query) or 0
-
-
-class TimeSlotRepository:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-
-    async def get_active_resources(self) -> list[Resource]:
-        result = await self.session.scalars(
-            select(Resource).where(
-                Resource.is_active.is_(True)
-            )
-        )
-
-        return list(result.all())
-
-    async def create_slots(self, slots: list[TimeSlot]) -> None:
-        if not slots:
-            return
-
-        batch_size = 500
-
-        for start in range(0, len(slots), batch_size):
-            batch = slots[start:start + batch_size]
-
-            stmt = insert(TimeSlot).values([
-                {
-                    "resource_id": slot.resource_id,
-                    "starts_at": slot.starts_at,
-                    "booking_id": slot.booking_id,
-                }
-                for slot in batch
-            ]).on_conflict_do_nothing(
-                constraint="uq_resource_slot_start"
-            )
-
-            await self.session.execute(stmt)
-
-    async def get_slots_for_period(
-            self,
-            resource_id: int,
-            starts_at: datetime,
-            ends_at: datetime,
-    ) -> list[TimeSlot]:
-        result = await self.session.scalars(
-            select(TimeSlot)
-            .where(
-                TimeSlot.resource_id == resource_id,
-                TimeSlot.starts_at >= starts_at,
-                TimeSlot.starts_at < ends_at,
-            )
-            .order_by(TimeSlot.starts_at)
-            .with_for_update()
-        )
-        return list(result.all())
-
-    async def delete_expired_slots(self, now: datetime) -> int:
-        result = await self.session.execute(
-            delete(TimeSlot).where(
-                TimeSlot.starts_at <= now - timedelta(minutes=15)
-            )
-        )
-        return result.rowcount or 0
-
-    async def assign_slots(
-            self,
-            slots: list[TimeSlot],
-            booking_id: int,
-    ) -> None:
-        for slot in slots:
-            slot.booking_id = booking_id
-
-        await self.session.flush()
-
-    async def release_slots(self, booking_id: int) -> None:
-        result = await self.session.scalars(
-            select(TimeSlot).where(
-                TimeSlot.booking_id == booking_id
-            )
-        )
-
-        slots = result.all()
-
-        for slot in slots:
-            slot.booking_id = None
-
-        await self.session.flush()

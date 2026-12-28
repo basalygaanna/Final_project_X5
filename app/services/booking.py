@@ -1,78 +1,29 @@
-import asyncio
-import hashlib, json
-import random
-from datetime import datetime, timedelta, timezone, date, time as datetime_time
-import time
+import hashlib
+import json
 import math
+from datetime import UTC, datetime, timedelta
 
-import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import verify_password, create_access_token
-from app.repository import UserRepository, ResourceRepository, \
-    BookingRepository, TimeSlotRepository
-from app.models import Resource, TimeSlot, Booking, IdempotencyRecord
-from app.exceptions import ResourceNotFoundError, InactiveResourceError, \
-    InvalidBookingTimeError, NonWorkingDayError, BookingLimitExceededError, \
-    BookingConflictError, IdempotencyKeyConflictError, BookingNotFoundError, \
-    BookingPermissionError, InvalidCredentialsError
-
-
-class TimeSlotGenerator:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-        self.repository = TimeSlotRepository(session)
-
-    async def generate_slots(
-            self,
-            resource_id: int | None = None,
-    ) -> None:
-        now = datetime.now(timezone.utc)
-        today = now.date()
-
-        if resource_id is not None:
-            resource_ids = [resource_id]
-        else:
-            resources = await self.repository.get_active_resources()
-            resource_ids = [resource.id for resource in resources]
-
-        slots = []
-
-        for current_resource_id in resource_ids:
-            for day_offset in range(30):
-                current_day = today + timedelta(days=day_offset)
-
-                for slot_number in range(96):
-                    slot_start = datetime.combine(
-                        current_day,
-                        datetime_time.min,
-                        tzinfo=timezone.utc,
-                    ) + timedelta(minutes=15 * slot_number)
-
-                    slots.append(
-                        TimeSlot(
-                            resource_id=current_resource_id,
-                            starts_at=slot_start,
-                        )
-                    )
-
-        await self.repository.create_slots(slots)
-
-
-class SlotCleanupService:
-    def __init__(self, session: AsyncSession):
-        self.session = session
-        self.repository = TimeSlotRepository(session)
-
-    async def cleanup_expired_slots(self) -> int:
-        now = datetime.now(timezone.utc)
-
-        deleted_count = await self.repository.delete_expired_slots(now)
-
-        await self.session.commit()
-
-        return deleted_count
+from app.exceptions import (
+    BookingConflictError,
+    BookingLimitExceededError,
+    BookingNotFoundError,
+    BookingPermissionError,
+    IdempotencyKeyConflictError,
+    InactiveResourceError,
+    InvalidBookingTimeError,
+    NonWorkingDayError,
+    ResourceNotFoundError,
+)
+from app.models.booking import Booking
+from app.models.idempotency import IdempotencyRecord
+from app.models.timeslot import TimeSlot
+from app.repositories.booking import BookingRepository
+from app.repositories.resource import ResourceRepository
+from app.repositories.timeslot import TimeSlotRepository
+from app.services.calendar import CalendarService
 
 
 class PendingBookingCleanupService:
@@ -82,7 +33,7 @@ class PendingBookingCleanupService:
         self.time_slot_repository = TimeSlotRepository(session)
 
     async def cleanup_expired_bookings(self) -> int:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         try:
             bookings = await self.booking_repository.get_expired_pending_bookings(
@@ -103,177 +54,6 @@ class PendingBookingCleanupService:
         except Exception:
             await self.session.rollback()
             raise
-
-
-class AuthService:
-    def __init__(self, session: AsyncSession):
-        self.user_repository = UserRepository(session)
-
-    async def login(self, username: str, password: str) -> str | None:
-        user = await self.user_repository.get_by_username(username)
-
-        if user is None:
-            raise InvalidCredentialsError(
-                "Неверное имя пользователя или пароль"
-            )
-
-        if not verify_password(password, user.password_hash):
-            raise InvalidCredentialsError(
-                "Неверное имя пользователя или пароль"
-            )
-
-        return create_access_token(
-            user_id=user.id,
-            role=user.role,
-        )
-
-
-class ResourceService:
-    def __init__(self, session: AsyncSession):
-        self.resource_repository = ResourceRepository(session)
-        self.session = session
-        self.time_slot_repository = TimeSlotRepository(session)
-
-    async def create_resource(
-            self,
-            name: str,
-            capacity: int,
-            is_active: bool = True,
-    ) -> Resource:
-
-        try:
-            resource = Resource(
-                name=name,
-                capacity=capacity,
-                is_active=is_active,
-            )
-
-            resource = await self.resource_repository.create(resource)
-
-            generator = TimeSlotGenerator(self.session)
-            await generator.generate_slots(resource_id=resource.id)
-
-            await self.session.commit()
-            await self.session.refresh(resource)
-
-            return resource
-
-        except Exception:
-            await self.session.rollback()
-            raise
-
-    async def get_resource(self, resource_id: int) -> Resource:
-        resource = await self.resource_repository.get_by_id(resource_id)
-
-        if resource is None:
-            raise ResourceNotFoundError("Переговорка не найдена")
-
-        return resource
-
-    async def get_available_slots(
-            self,
-            resource_id: int,
-            day: date,
-    ) -> list[TimeSlot]:
-        starts_at = datetime.combine(day, datetime_time.min)
-        ends_at = starts_at + timedelta(days=1)
-
-        slots = await self.time_slot_repository.get_slots_for_period(
-            resource_id=resource_id,
-            starts_at=starts_at,
-            ends_at=ends_at,
-        )
-
-        return [
-            slot for slot in slots
-            if slot.booking_id is None
-        ]
-
-    async def get_resources(
-            self,
-            limit: int = 20,
-            offset: int = 0,
-            is_active: bool | None = None,
-    ) -> dict:
-        resources, total = await self.resource_repository.get_all(
-            limit=limit,
-            offset=offset,
-            is_active=is_active,
-        )
-
-        return {
-            "data": resources,
-            "pagination": {
-                "total": total,
-                "limit": limit,
-                "offset": offset,
-                "has_more": offset + len(resources) < total,
-            },
-        }
-
-
-class CalendarService:
-    def __init__(
-            self,
-            client: httpx.AsyncClient,
-            cache_ttl: int = 86400,
-    ):
-        self.client = client
-        self.cache_ttl = cache_ttl
-        self.cache: dict[str, tuple[bool, float]] = {}
-
-    async def is_working_day(self, day: date) -> tuple[bool, bool]:
-        date_key = day.strftime("%Y%m%d")
-
-        cached = self.cache.get(date_key)
-
-        if cached is not None:
-            is_working, cached_at = cached
-
-            if time.monotonic() - cached_at < self.cache_ttl:
-                return is_working, False
-
-        for attempt in range(3):
-            try:
-                response = await self.client.get(f"/{date_key}")
-
-                response.raise_for_status()
-
-                result = response.text.strip()
-
-                if result not in ("0", "1"):
-                    raise ValueError("Некорректный ответ календаря")
-
-                is_working = result == "0"
-
-                self.cache[date_key] = (
-                    is_working,
-                    time.monotonic(),
-                )
-
-                return is_working, False
-
-
-
-            except (
-                    httpx.TimeoutException,
-                    httpx.NetworkError,
-                    httpx.HTTPStatusError,
-            ) as exc:
-                if (isinstance(exc,
-                               httpx.HTTPStatusError) and exc.response.status_code < 500):
-                    break
-
-                if attempt < 2:
-                    delay = (0.2 * (2 ** attempt) + random.uniform(0, 0.1 * (
-                                2 ** attempt)))
-                    await asyncio.sleep(delay)
-
-            except ValueError:
-                break
-
-            is_working = day.weekday() < 5
-            return is_working, True
 
 
 class BookingService:
@@ -350,6 +130,9 @@ class BookingService:
             starts_at: datetime,
             ends_at: datetime,
     ) -> list[TimeSlot]:
+        starts_at = self.normalize_to_utc(starts_at, "starts_at")
+        ends_at = self.normalize_to_utc(ends_at, "ends_at")
+
         required_slots = self.calculate_required_slots(
             starts_at,
             ends_at,
@@ -363,6 +146,7 @@ class BookingService:
             resource_id=resource_id,
             starts_at=starts_at,
             ends_at=slots_end,
+            for_update=True,
         )
 
         if len(slots) != required_slots:
@@ -422,17 +206,30 @@ class BookingService:
         return resource
 
     @staticmethod
+    def normalize_to_utc(value: datetime, field: str) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise InvalidBookingTimeError(
+                "Время должно содержать информацию о часовом поясе",
+                field=field,
+            )
+
+        return value.astimezone(UTC)
+
+    @staticmethod
     def validate_booking_time(
             starts_at: datetime,
             ends_at: datetime,
     ):
-        if starts_at.tzinfo is None or ends_at.tzinfo is None:
-            raise InvalidBookingTimeError(
-                "Время должно содержать информацию о часовом поясе",
-                field="starts_at",
-            )
+        starts_at = BookingService.normalize_to_utc(
+            starts_at,
+            "starts_at",
+        )
+        ends_at = BookingService.normalize_to_utc(
+            ends_at,
+            "ends_at",
+        )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         if starts_at <= now:
             raise InvalidBookingTimeError(
@@ -475,6 +272,9 @@ class BookingService:
             starts_at: datetime,
             ends_at: datetime,
     ) -> bool:
+        starts_at = self.normalize_to_utc(starts_at, "starts_at")
+        ends_at = self.normalize_to_utc(ends_at, "ends_at")
+
         current_date = starts_at.date()
         last_date = (ends_at - timedelta(microseconds=1)).date()
 
@@ -482,7 +282,9 @@ class BookingService:
 
         while current_date <= last_date:
             is_working_day, day_is_stale = (
-                await self.calendar_service.is_working_day(current_date)
+                await self.calendar_service.is_working_day(
+                    current_date,
+                )
             )
 
             if not is_working_day:
@@ -539,6 +341,9 @@ class BookingService:
             idempotency_key: str,
             comment: str | None = None,
     ):
+        starts_at = self.normalize_to_utc(starts_at, "starts_at")
+        ends_at = self.normalize_to_utc(ends_at, "ends_at")
+
         request_data = {
             "resource_id": resource_id,
             "starts_at": starts_at.isoformat(),
@@ -564,7 +369,7 @@ class BookingService:
                 await self.session.rollback()
                 return existing_response
 
-            resource = await self.validate_resource(resource_id)
+            await self.validate_resource(resource_id)
 
             self.validate_booking_time(
                 starts_at=starts_at,
@@ -704,7 +509,7 @@ class BookingService:
                     "Подтвердить можно только ожидающее бронирование"
                 )
 
-            if datetime.now(timezone.utc) >= (
+            if datetime.now(UTC) >= (
                     booking.created_at + timedelta(minutes=15)
             ):
                 booking.status = "cancelled"

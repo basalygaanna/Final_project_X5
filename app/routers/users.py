@@ -2,7 +2,6 @@ from fastapi import APIRouter
 
 from app.dependencies import CurrentUser
 
-
 router = APIRouter(
     prefix="/api/v1/users",
     tags=["users"],
