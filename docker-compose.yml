@@ -1,0 +1,91 @@
+services:
+  db:
+    image: postgres:17
+    container_name: final_project_x5
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_USER: booking
+      POSTGRES_PASSWORD: bookingpassword
+      POSTGRES_DB: booking_db
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U booking -d booking_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  calendar:
+    build: .
+    image: x5-booking:local
+    container_name: x5_calendar
+    restart: unless-stopped
+
+    command:
+      - uvicorn
+      - stub_calendar.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9000"
+
+    ports:
+      - "9000:9000"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:9000/control/mode', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  app:
+    build: .
+    image: x5-booking:local
+    container_name: x5_app
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      DATABASE_URL: postgresql+asyncpg://booking:bookingpassword@db:5432/booking_db
+      CALENDAR_BASE_URL: http://calendar:9000
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+    ports:
+      - "8000:8000"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      calendar:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres_data:
