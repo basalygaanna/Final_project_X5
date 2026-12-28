@@ -1,18 +1,25 @@
 .git
 .gitignore
 
-venv
-.venv
-__pycache__
-.pytest_cache
-**/__pycache__
-**/.pytest_cache
-
 .env
 .env.*
 !.env.example
 
-*.pyc
-*.pyo
+venv/
+.venv/
 
-tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+tests/
+
+README.md
+DECISIONS*
+ЗАДАНИЕ.md
+openapi.yaml
+
+docker-compose.yml
+.dockerignore

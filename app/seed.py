@@ -1,24 +1,26 @@
 import asyncio
+import logging
 
-from app.core.security import hash_password
 from app.database import SessionFactory, engine
 from app.models.user import User
 from app.repositories.user import UserRepository
 
+logger = logging.getLogger(__name__)
+
 INITIAL_USERS = [
     {
         "username": "alice",
-        "password": "alice-secret",
+        "password_hash": "$argon2id$v=19$m=65536,t=3,p=4$NigyF75iYCtAYgvh2A+ahw$rEcALa2jkrcEpHo6dsIjgycvcBCcI7RyvjmDNFFbUQ8",
         "role": "user",
     },
     {
         "username": "bob",
-        "password": "bob-secret",
+        "password_hash": "$argon2id$v=19$m=65536,t=3,p=4$LowKLq6xBwWgPQaiFwyzJA$iXCtCSpPqIqXl1gIF8TtJsSP2xGBWCOH9pL44mFu2nw",
         "role": "user",
     },
     {
         "username": "admin",
-        "password": "admin-secret",
+        "password_hash": "$argon2id$v=19$m=65536,t=3,p=4$Jyi7CJOItu2woBTvbY1rHw$YEn3OBkYWQeuGH2k6rhdSL+6itVNeKkIbtiMxjHGWnE",
         "role": "admin",
     },
 ]
@@ -35,20 +37,20 @@ async def create_initial_users():
                 )
 
                 if existing_user is not None:
-                    print(
+                    logger.info(
                         f"Пользователь {user_data['username']} уже существует"
                     )
                     continue
 
                 user = User(
                     username=user_data["username"],
-                    password_hash=hash_password(user_data["password"]),
+                    password_hash=user_data["password_hash"],
                     role=user_data["role"],
                 )
 
                 await repository.create(user)
 
-                print(
+                logger.info(
                     f"Создан пользователь {user_data['username']}"
                 )
 

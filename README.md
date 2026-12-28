@@ -218,7 +218,7 @@ docker compose up -d
 Установить зависимости проекта в локальное виртуальное окружение:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements/base.txt
 ```
 
 Запустить тесты:

@@ -1,22 +1,18 @@
 services:
   db:
     image: postgres:17
-    container_name: final_project_x5
+    container_name: booking_db
     restart: unless-stopped
-
-    environment:
-      POSTGRES_USER: booking
-      POSTGRES_PASSWORD: bookingpassword
-      POSTGRES_DB: booking_db
-
     ports:
       - "5432:5432"
+    env_file:
+      - .env
 
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U booking -d booking_db"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -24,7 +20,7 @@ services:
   calendar:
     build: .
     image: x5-booking:local
-    container_name: x5_calendar
+    container_name: calendar
     restart: unless-stopped
 
     command:
@@ -34,9 +30,6 @@ services:
       - 0.0.0.0
       - --port
       - "9000"
-
-    ports:
-      - "9000:9000"
 
     healthcheck:
       test:
@@ -51,16 +44,11 @@ services:
   app:
     build: .
     image: x5-booking:local
-    container_name: x5_app
+    container_name: booking_app
     restart: unless-stopped
 
     env_file:
       - .env
-
-    environment:
-      DATABASE_URL: postgresql+asyncpg://booking:bookingpassword@db:5432/booking_db
-      CALENDAR_BASE_URL: http://calendar:9000
-      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
 
     command:
       - sh
